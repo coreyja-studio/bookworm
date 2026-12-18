@@ -189,6 +189,42 @@ dependencies = [
 ]
 
 [[package]]
+name = "axum-extra"
+version = "0.10.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "9963ff19f40c6102c76756ef0a46004c0d58957d87259fc9208ff8441c12ab96"
+dependencies = [
+ "axum",
+ "axum-core",
+ "axum-macros",
+ "bytes",
+ "form_urlencoded",
+ "futures-util",
+ "http",
+ "http-body",
+ "http-body-util",
+ "mime",
+ "percent-encoding",
+ "pin-project-lite",
+ "rustversion",
+ "serde_core",
+ "serde_html_form",
+ "tower-layer",
+ "tower-service",
+]
+
+[[package]]
+name = "axum-macros"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7aa268c23bfbbd2c4363b9cd302a4f504fb2a9dfe7e3451d66f35dd392e20aca"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
+]
+
+[[package]]
 name = "backtrace"
 version = "0.3.76"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -368,12 +404,14 @@ dependencies = [
 
 [[package]]
 name = "cja"
-version = "0.0.0"
-source = "git+https://github.com/coreyja/cja?rev=53b5154c7c10c86dce0a46689d3f89a793b78c20#53b5154c7c10c86dce0a46689d3f89a793b78c20"
+version = "0.0.1"
+source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
 dependencies = [
  "async-trait",
  "axum",
+ "axum-extra",
  "base64 0.23.1",
+ "cja-macros",
  "color-eyre",
  "croner",
  "eyes-subscriber",
@@ -410,6 +448,16 @@ dependencies = [
  "tracing-tree",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "cja-macros"
+version = "0.0.1"
+source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.117",
 ]
 
 [[package]]
@@ -2676,6 +2724,19 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.117",
+]
+
+[[package]]
+name = "serde_html_form"
+version = "0.2.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b2f2d7ff8a2140333718bb329f5c40fc5f0865b84c426183ce14c97d2ab8154f"
+dependencies = [
+ "form_urlencoded",
+ "indexmap",
+ "itoa",
+ "ryu",
+ "serde_core",
 ]
 
 [[package]]
