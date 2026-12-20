@@ -17,6 +17,8 @@ WORKDIR /app
 
 COPY Cargo.toml Cargo.lock sqlx.toml ./
 COPY .sqlx ./.sqlx
+# Reylo offline cache: with no DATABASE_URL set, reylo builds from it.
+COPY reylo ./reylo
 COPY src ./src
 COPY --from=ts-builder /app/ts/dist ./ts/dist
 COPY migrations ./migrations

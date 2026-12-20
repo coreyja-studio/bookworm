@@ -1,0 +1,3 @@
+# Committed (like .sqlx/) so Docker builds work with no DATABASE_URL.
+# Regenerate: rm -rf reylo/.cache && cargo clean -p bookworm && cargo check --all-targets
+!*

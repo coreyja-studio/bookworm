@@ -54,6 +54,9 @@ mod date_tests {
 }
 
 pub mod observability;
+mod queries;
+#[cfg(test)]
+mod reylo_soundness;
 mod weekly_email;
 pub use weekly_email::send_weekly_email;
 
@@ -318,36 +321,32 @@ async fn log_form(
 ) -> Markup {
     let logged = params.get("logged").is_some_and(|v| v == "true");
 
-    let total_reads: i64 =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) as "count!" FROM reads WHERE deleted_at IS NULL"#)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or_else(|e| {
+    let total_reads: i64 = queries::count_reads::Query
+        .run(&state.db)
+        .await
+        .map_or_else(
+            |e| {
                 tracing::error!("Failed: {e}");
                 0
-            });
+            },
+            |r| r.count,
+        );
 
-    let unique_books: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT book_id) as "count!" FROM reads WHERE deleted_at IS NULL"#
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!("Failed: {e}");
-        0
-    });
+    let unique_books: i64 = queries::count_unique_books::Query
+        .run(&state.db)
+        .await
+        .map_or_else(
+            |e| {
+                tracing::error!("Failed: {e}");
+                0
+            },
+            |r| r.count,
+        );
 
-    let recent = sqlx::query_as!(
-        ReadEntry,
-        r#"SELECT b.book_id, b.title, b.author, r.read_date,
-               (b.cover_image IS NOT NULL OR b.cover_url IS NOT NULL) as "has_cover!"
-           FROM reads r JOIN books b ON b.book_id = r.book_id
-           WHERE r.deleted_at IS NULL
-           ORDER BY r.created_at DESC LIMIT 3"#
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    let recent = queries::recent_reads::Query
+        .run(&state.db)
+        .await
+        .map_or_default(|rows| rows.into_iter().map(ReadEntry::from).collect::<Vec<_>>());
 
     let content = html! {
         @if logged {
@@ -554,61 +553,36 @@ async fn library(State(state): State<AppState>, Query(params): Query<LibraryPara
     let sort_recent = params.sort.as_deref() == Some("recent");
 
     let rows = if sort_recent {
-        sqlx::query_as!(
-            LibraryEntry,
-            r#"SELECT b.book_id, b.title, b.author,
-                   COUNT(r.read_id) as "read_count!",
-                   MAX(r.read_date) as "last_read_date!",
-                   BOOL_OR(b.cover_image IS NOT NULL OR b.cover_url IS NOT NULL) as "has_cover!"
-               FROM books b
-               JOIN reads r ON r.book_id = b.book_id
-               WHERE r.deleted_at IS NULL
-                 AND ($1::TEXT IS NULL OR b.title ILIKE '%' || $1 || '%' OR b.author ILIKE '%' || $1 || '%')
-               GROUP BY b.book_id, b.title, b.author
-               ORDER BY MAX(r.read_date) DESC, MAX(r.created_at) DESC
-               LIMIT 50 OFFSET $2"#,
-            search.as_deref(),
-            offset
-        )
-        .fetch_all(&state.db)
+        queries::library_by_recent::Query {
+            search: search.as_deref(),
+            offset,
+        }
+        .run(&state.db)
         .await
+        .map(|rows| rows.into_iter().map(LibraryEntry::from).collect::<Vec<_>>())
     } else {
-        sqlx::query_as!(
-            LibraryEntry,
-            r#"SELECT b.book_id, b.title, b.author,
-                   COUNT(r.read_id) as "read_count!",
-                   MAX(r.read_date) as "last_read_date!",
-                   BOOL_OR(b.cover_image IS NOT NULL OR b.cover_url IS NOT NULL) as "has_cover!"
-               FROM books b
-               JOIN reads r ON r.book_id = b.book_id
-               WHERE r.deleted_at IS NULL
-                 AND ($1::TEXT IS NULL OR b.title ILIKE '%' || $1 || '%' OR b.author ILIKE '%' || $1 || '%')
-               GROUP BY b.book_id, b.title, b.author
-               ORDER BY LOWER(b.title) ASC
-               LIMIT 50 OFFSET $2"#,
-            search.as_deref(),
-            offset
-        )
-        .fetch_all(&state.db)
+        queries::library_by_title::Query {
+            search: search.as_deref(),
+            offset,
+        }
+        .run(&state.db)
         .await
+        .map(|rows| rows.into_iter().map(LibraryEntry::from).collect::<Vec<_>>())
     }
     .unwrap_or_else(|e| {
         tracing::error!("Failed to fetch library: {e}");
         Vec::new()
     });
 
-    let total_reads: i64 =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) as "count!" FROM reads WHERE deleted_at IS NULL"#)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(0);
+    let total_reads: i64 = queries::count_reads::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
-    let unique_books: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT book_id) as "count!" FROM reads WHERE deleted_at IS NULL"#
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let unique_books: i64 = queries::count_unique_books::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
     let has_next = rows.len() == 50;
     let has_prev = page > 0;
@@ -745,37 +719,29 @@ async fn history(State(state): State<AppState>, Query(params): Query<HistoryPara
     let per_page: i64 = 50;
     let offset = i64::from(page) * per_page;
 
-    let rows = sqlx::query_as!(
-        ReadEntry,
-        r#"SELECT b.book_id, b.title, b.author, r.read_date,
-               (b.cover_image IS NOT NULL OR b.cover_url IS NOT NULL) as "has_cover!"
-           FROM reads r
-           JOIN books b ON b.book_id = r.book_id
-           WHERE r.deleted_at IS NULL
-           ORDER BY r.read_date DESC, r.created_at DESC
-           LIMIT $1 OFFSET $2"#,
-        per_page,
-        offset
-    )
-    .fetch_all(&state.db)
+    let rows = queries::history_page::Query {
+        limit: per_page,
+        offset,
+    }
+    .run(&state.db)
     .await
-    .unwrap_or_else(|e| {
-        tracing::error!("Failed to fetch history: {e}");
-        Vec::new()
-    });
+    .map_or_else(
+        |e| {
+            tracing::error!("Failed to fetch history: {e}");
+            Vec::new()
+        },
+        |rows| rows.into_iter().map(ReadEntry::from).collect::<Vec<_>>(),
+    );
 
-    let total_reads: i64 =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) as "count!" FROM reads WHERE deleted_at IS NULL"#)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(0);
+    let total_reads: i64 = queries::count_reads::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
-    let unique_books: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT book_id) as "count!" FROM reads WHERE deleted_at IS NULL"#
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let unique_books: i64 = queries::count_unique_books::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
     let has_next = i64::try_from(rows.len()).unwrap_or(0) == per_page;
     let has_prev = page > 0;
@@ -853,18 +819,15 @@ async fn history(State(state): State<AppState>, Query(params): Query<HistoryPara
 
 #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 async fn progress(State(state): State<AppState>, Query(params): Query<ProgressParams>) -> Markup {
-    let total_reads: i64 =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) as "count!" FROM reads WHERE deleted_at IS NULL"#)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(0);
+    let total_reads: i64 = queries::count_reads::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
-    let unique_books: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT book_id) as "count!" FROM reads WHERE deleted_at IS NULL"#
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let unique_books: i64 = queries::count_unique_books::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
     // Default to total reads; once milestone hit, default to unique books
     let milestone_reached = total_reads >= 1000;
@@ -1021,60 +984,48 @@ fn checkbox_grid(block_index: usize, unique_books: i64) -> Markup {
 
 #[allow(clippy::cast_precision_loss, clippy::too_many_lines)]
 async fn stats(State(state): State<AppState>) -> Markup {
-    let total_reads: i64 =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) as "count!" FROM reads WHERE deleted_at IS NULL"#)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or_else(|e| {
+    let total_reads: i64 = queries::count_reads::Query
+        .run(&state.db)
+        .await
+        .map_or_else(
+            |e| {
                 tracing::error!("Failed to fetch total reads: {e}");
                 0
-            });
+            },
+            |r| r.count,
+        );
 
-    let unique_books: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT book_id) as "count!" FROM reads WHERE deleted_at IS NULL"#
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!("Failed to fetch unique books: {e}");
-        0
-    });
+    let unique_books: i64 = queries::count_unique_books::Query
+        .run(&state.db)
+        .await
+        .map_or_else(
+            |e| {
+                tracing::error!("Failed to fetch unique books: {e}");
+                0
+            },
+            |r| r.count,
+        );
 
-    let reads_this_week: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) as "count!" FROM reads WHERE read_date >= CURRENT_DATE - INTERVAL '7 days' AND deleted_at IS NULL"#
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!("Failed to fetch reads this week: {e}");
-        0
-    });
+    let reads_this_week: i64 = queries::reads_last_7_days::Query
+        .run(&state.db)
+        .await
+        .map_or_else(
+            |e| {
+                tracing::error!("Failed to fetch reads this week: {e}");
+                0
+            },
+            |r| r.count,
+        );
 
-    let fave_book = sqlx::query_as!(
-        FaveBook,
-        r#"SELECT b.title, b.author, COUNT(r.read_id) as "read_count!"
-           FROM reads r JOIN books b ON b.book_id = r.book_id
-           WHERE r.deleted_at IS NULL
-           GROUP BY b.book_id, b.title, b.author
-           ORDER BY COUNT(r.read_id) DESC, MAX(r.read_date) DESC
-           LIMIT 1"#
-    )
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let fave_book = queries::fave_book::Query
+        .run(&state.db)
+        .await
+        .unwrap_or(None);
 
-    let fave_author = sqlx::query_as!(
-        FaveAuthor,
-        r#"SELECT b.author, COUNT(DISTINCT b.book_id) as "book_count!"
-           FROM reads r JOIN books b ON b.book_id = r.book_id
-           WHERE r.deleted_at IS NULL AND b.author != ''
-           GROUP BY b.author
-           ORDER BY COUNT(DISTINCT b.book_id) DESC
-           LIMIT 1"#
-    )
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let fave_author = queries::fave_author::Query
+        .run(&state.db)
+        .await
+        .unwrap_or(None);
 
     let reads_per_day = reads_this_week as f64 / 7.0;
     let total_rereads = (total_reads - unique_books).max(0);
@@ -1217,32 +1168,23 @@ struct BookReadDate {
 
 #[allow(clippy::too_many_lines)]
 async fn book_detail(State(state): State<AppState>, Path(book_id): Path<uuid::Uuid>) -> Markup {
-    let book = sqlx::query_as!(
-        BookInfo,
-        r#"SELECT title, author, isbn, cover_url,
-               (cover_image IS NOT NULL OR cover_url IS NOT NULL) as "has_cover!"
-           FROM books WHERE book_id = $1"#,
-        book_id
-    )
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!("Failed to fetch book: {e}");
-        None
-    });
+    let book = queries::book_info::Query { book_id }
+        .run(&state.db)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("Failed to fetch book: {e}");
+            None
+        });
 
-    let total_reads: i64 =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) as "count!" FROM reads WHERE deleted_at IS NULL"#)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(0);
+    let total_reads: i64 = queries::count_reads::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
-    let unique_books: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT book_id) as "count!" FROM reads WHERE deleted_at IS NULL"#
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let unique_books: i64 = queries::count_unique_books::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
     let Some(book) = book else {
         let content = html! {
@@ -1749,29 +1691,20 @@ struct MergeCandidate {
 
 #[allow(clippy::too_many_lines)]
 async fn merge_form(State(state): State<AppState>, Path(book_id): Path<uuid::Uuid>) -> Markup {
-    let book = sqlx::query_as!(
-        BookInfo,
-        r#"SELECT title, author, isbn, cover_url,
-               (cover_image IS NOT NULL OR cover_url IS NOT NULL) as "has_cover!"
-           FROM books WHERE book_id = $1"#,
-        book_id
-    )
-    .fetch_optional(&state.db)
-    .await
-    .unwrap_or(None);
+    let book = queries::book_info::Query { book_id }
+        .run(&state.db)
+        .await
+        .unwrap_or(None);
 
-    let total_reads: i64 =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) as "count!" FROM reads WHERE deleted_at IS NULL"#)
-            .fetch_one(&state.db)
-            .await
-            .unwrap_or(0);
+    let total_reads: i64 = queries::count_reads::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
-    let unique_books: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT book_id) as "count!" FROM reads WHERE deleted_at IS NULL"#
-    )
-    .fetch_one(&state.db)
-    .await
-    .unwrap_or(0);
+    let unique_books: i64 = queries::count_unique_books::Query
+        .run(&state.db)
+        .await
+        .map_or(0, |r| r.count);
 
     let Some(book) = book else {
         let content = html! {
@@ -1783,20 +1716,10 @@ async fn merge_form(State(state): State<AppState>, Path(book_id): Path<uuid::Uui
         return layout("Not Found", "library", &content, total_reads, unique_books);
     };
 
-    let candidates = sqlx::query_as!(
-        MergeCandidate,
-        r#"SELECT b.book_id, b.title, b.author,
-               COUNT(r.read_id) as "read_count!"
-           FROM books b
-           JOIN reads r ON r.book_id = b.book_id
-           WHERE b.book_id != $1 AND r.deleted_at IS NULL
-           GROUP BY b.book_id, b.title, b.author
-           ORDER BY b.title ASC"#,
-        book_id
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_default();
+    let candidates = queries::merge_candidates::Query { book_id }
+        .run(&state.db)
+        .await
+        .unwrap_or_default();
 
     let content = html! {
         a href=(format!("/books/{}", book_id)) class="text-accent-orange font-bold text-sm hover:underline inline-block mb-4" {
@@ -1907,25 +1830,11 @@ async fn book_search(
     // Also compare with punctuation stripped so "cats" matches "Cat's".
     // Results are ranked by best similarity score (title or author).
     let q_stripped = q.replace(|c: char| !c.is_alphanumeric() && c != ' ', "");
-    let results = sqlx::query_as!(
-        SearchResult,
-        r#"SELECT b.book_id, b.title, b.author,
-               COUNT(r.read_id) as "read_count!",
-               BOOL_OR(b.cover_image IS NOT NULL OR b.cover_url IS NOT NULL) as "has_cover!"
-           FROM books b
-           LEFT JOIN reads r ON r.book_id = b.book_id AND r.deleted_at IS NULL
-           WHERE b.title % $1 OR b.author % $1
-              OR b.title ILIKE '%' || $1 || '%'
-              OR b.author ILIKE '%' || $1 || '%'
-              OR REGEXP_REPLACE(b.title, '[^a-zA-Z0-9 ]', '', 'g') ILIKE '%' || $2 || '%'
-              OR REGEXP_REPLACE(b.author, '[^a-zA-Z0-9 ]', '', 'g') ILIKE '%' || $2 || '%'
-           GROUP BY b.book_id, b.title, b.author
-           ORDER BY GREATEST(similarity(b.title, $1), similarity(b.author, $1)) DESC
-           LIMIT 10"#,
-        q,
-        q_stripped
-    )
-    .fetch_all(&state.db)
+    let results = queries::search_books::Query {
+        q: &q,
+        q_stripped: &q_stripped,
+    }
+    .run(&state.db)
     .await
     .unwrap_or_else(|e| {
         tracing::error!("Fuzzy search failed: {e}");
@@ -2298,71 +2207,40 @@ pub struct WeeklyStats {
 }
 
 pub async fn gather_weekly_stats(pool: &PgPool) -> Result<WeeklyStats> {
-    let total_reads_this_week: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(*) as "count!" FROM reads
-           WHERE read_date > CURRENT_DATE - INTERVAL '7 days' AND deleted_at IS NULL"#
-    )
-    .fetch_one(pool)
-    .await?;
+    let total_reads_this_week: i64 = queries::weekly_reads::Query
+        .run(pool)
+        .await
+        .map(|r| r.count)?;
 
-    let total_reads_all_time: i64 =
-        sqlx::query_scalar!(r#"SELECT COUNT(*) as "count!" FROM reads WHERE deleted_at IS NULL"#)
-            .fetch_one(pool)
-            .await?;
+    let total_reads_all_time: i64 = queries::count_reads::Query
+        .run(pool)
+        .await
+        .map(|r| r.count)?;
 
-    let unique_books_all_time: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT book_id) as "count!" FROM reads WHERE deleted_at IS NULL"#
-    )
-    .fetch_one(pool)
-    .await?;
+    let unique_books_all_time: i64 = queries::count_unique_books::Query
+        .run(pool)
+        .await
+        .map(|r| r.count)?;
 
-    let new_unique_books_this_week: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT r.book_id) as "count!"
-           FROM reads r
-           WHERE r.read_date > CURRENT_DATE - INTERVAL '7 days'
-             AND r.deleted_at IS NULL
-             AND NOT EXISTS (
-                 SELECT 1 FROM reads r2
-                 WHERE r2.book_id = r.book_id
-                   AND r2.read_date <= CURRENT_DATE - INTERVAL '7 days'
-                   AND r2.deleted_at IS NULL
-             )"#
-    )
-    .fetch_one(pool)
-    .await?;
+    let new_unique_books_this_week: i64 = queries::weekly_new_unique_books::Query
+        .run(pool)
+        .await
+        .map(|r| r.count)?;
 
-    let most_read_book = sqlx::query!(
-        r#"SELECT b.title as "title!", COUNT(*) as "count!"
-           FROM reads r JOIN books b ON b.book_id = r.book_id
-           WHERE r.read_date > CURRENT_DATE - INTERVAL '7 days'
-             AND r.deleted_at IS NULL
-           GROUP BY b.book_id, b.title
-           ORDER BY COUNT(*) DESC
-           LIMIT 1"#
-    )
-    .fetch_optional(pool)
-    .await?
-    .map(|row| (row.title, row.count));
+    let most_read_book = queries::weekly_most_read_book::Query
+        .run(pool)
+        .await?
+        .map(|row| (row.title, row.count));
 
-    let busiest_day = sqlx::query!(
-        r#"SELECT TRIM(TO_CHAR(read_date, 'Day')) as "day_name!", COUNT(*) as "count!"
-           FROM reads
-           WHERE read_date > CURRENT_DATE - INTERVAL '7 days' AND deleted_at IS NULL
-           GROUP BY read_date
-           ORDER BY COUNT(*) DESC
-           LIMIT 1"#
-    )
-    .fetch_optional(pool)
-    .await?
-    .map(|row| (row.day_name, row.count));
+    let busiest_day = queries::weekly_busiest_day::Query
+        .run(pool)
+        .await?
+        .map(|row| (row.day_name, row.count));
 
-    let days_with_reads: i64 = sqlx::query_scalar!(
-        r#"SELECT COUNT(DISTINCT read_date) as "count!"
-           FROM reads
-           WHERE read_date > CURRENT_DATE - INTERVAL '7 days' AND deleted_at IS NULL"#
-    )
-    .fetch_one(pool)
-    .await?;
+    let days_with_reads: i64 = queries::weekly_days_with_reads::Query
+        .run(pool)
+        .await
+        .map(|r| r.count)?;
 
     Ok(WeeklyStats {
         total_reads_this_week,
