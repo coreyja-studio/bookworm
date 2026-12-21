@@ -346,7 +346,7 @@ async fn log_form(
     let recent = queries::recent_reads::Query
         .run(&state.db)
         .await
-        .map_or_default(|rows| rows.into_iter().map(ReadEntry::from).collect::<Vec<_>>());
+        .unwrap_or_default();
 
     let content = html! {
         @if logged {
@@ -559,7 +559,6 @@ async fn library(State(state): State<AppState>, Query(params): Query<LibraryPara
         }
         .run(&state.db)
         .await
-        .map(|rows| rows.into_iter().map(LibraryEntry::from).collect::<Vec<_>>())
     } else {
         queries::library_by_title::Query {
             search: search.as_deref(),
@@ -567,7 +566,6 @@ async fn library(State(state): State<AppState>, Query(params): Query<LibraryPara
         }
         .run(&state.db)
         .await
-        .map(|rows| rows.into_iter().map(LibraryEntry::from).collect::<Vec<_>>())
     }
     .unwrap_or_else(|e| {
         tracing::error!("Failed to fetch library: {e}");
@@ -701,13 +699,10 @@ async fn library_reread(State(state): State<AppState>, Form(input): Form<RereadI
 }
 
 async fn library_delete(State(state): State<AppState>, Form(input): Form<DeleteInput>) -> Redirect {
-    if let Err(e) = sqlx::query!(
-        "UPDATE reads SET deleted_at = NOW() WHERE book_id = $1 AND deleted_at IS NULL",
-        input.book_id
-    )
-    .execute(&state.db)
-    .await
-    {
+    let delete = queries::soft_delete_reads::Query {
+        book_id: input.book_id,
+    };
+    if let Err(e) = delete.run(&state.db).await {
         tracing::error!("Failed to soft-delete reads: {e}");
     }
     Redirect::to("/library?deleted=true")
@@ -725,13 +720,10 @@ async fn history(State(state): State<AppState>, Query(params): Query<HistoryPara
     }
     .run(&state.db)
     .await
-    .map_or_else(
-        |e| {
-            tracing::error!("Failed to fetch history: {e}");
-            Vec::new()
-        },
-        |rows| rows.into_iter().map(ReadEntry::from).collect::<Vec<_>>(),
-    );
+    .unwrap_or_else(|e| {
+        tracing::error!("Failed to fetch history: {e}");
+        Vec::new()
+    });
 
     let total_reads: i64 = queries::count_reads::Query
         .run(&state.db)
@@ -1162,10 +1154,6 @@ struct BookInfo {
     has_cover: bool,
 }
 
-struct BookReadDate {
-    read_date: cja::jiff::civil::Date,
-}
-
 #[allow(clippy::too_many_lines)]
 async fn book_detail(State(state): State<AppState>, Path(book_id): Path<uuid::Uuid>) -> Markup {
     let book = queries::book_info::Query { book_id }
@@ -1198,19 +1186,13 @@ async fn book_detail(State(state): State<AppState>, Path(book_id): Path<uuid::Uu
         return layout("Not Found", "library", &content, total_reads, unique_books);
     };
 
-    let reads = sqlx::query_as!(
-        BookReadDate,
-        r#"SELECT read_date FROM reads
-           WHERE book_id = $1 AND deleted_at IS NULL
-           ORDER BY read_date DESC, created_at DESC"#,
-        book_id
-    )
-    .fetch_all(&state.db)
-    .await
-    .unwrap_or_else(|e| {
-        tracing::error!("Failed to fetch reads for book: {e}");
-        Vec::new()
-    });
+    let reads = queries::book_read_dates::Query { book_id }
+        .run(&state.db)
+        .await
+        .unwrap_or_else(|e| {
+            tracing::error!("Failed to fetch reads for book: {e}");
+            Vec::new()
+        });
 
     let read_count = reads.len();
     let first_read = reads.last().map(|r| r.read_date);

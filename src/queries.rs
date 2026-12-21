@@ -2,19 +2,22 @@
 //! sqlx `as "x!"` nullability override; Reylo infers nullability and
 //! cardinality (`Row` / `Option<Row>` / `Vec<Row>`) from the live schema.
 
-use chrono::{Datelike, NaiveDate};
-use cja::jiff::civil::Date;
+//! Dates and timestamps come back as plain jiff types (Reylo's `jiff`
+//! feature), so rows map straight into the app's structs.
 
-/// Reylo maps `DATE` to chrono only (no type-override hook), so dates are
-/// converted to the jiff types cja standardises on at the edge.
-pub(crate) fn jiff_date(d: NaiveDate) -> Date {
-    Date::new(
-        i16::try_from(d.year()).expect("year fits i16"),
-        i8::try_from(d.month()).expect("month fits i8"),
-        i8::try_from(d.day()).expect("day fits i8"),
-    )
-    .expect("Postgres DATE is a valid civil date")
-}
+#[reylo::sql(
+    "
+    SELECT read_date FROM reads
+    WHERE book_id = :book_id::uuid AND deleted_at IS NULL
+    ORDER BY read_date DESC, created_at DESC
+"
+)]
+pub mod book_read_dates {}
+
+#[reylo::sql(
+    "UPDATE reads SET deleted_at = NOW() WHERE book_id = :book_id::uuid AND deleted_at IS NULL"
+)]
+pub mod soft_delete_reads {}
 
 #[reylo::sql("SELECT COUNT(*) AS count FROM reads WHERE deleted_at IS NULL")]
 pub mod count_reads {}
@@ -31,7 +34,9 @@ pub mod count_unique_books {}
     ORDER BY r.created_at DESC LIMIT 3
 "
 )]
-pub mod recent_reads {}
+pub mod recent_reads {
+    pub(crate) use crate::ReadEntry as Row;
+}
 
 #[reylo::sql(
     "
@@ -50,7 +55,9 @@ pub mod recent_reads {}
     LIMIT 50 OFFSET :offset
 "
 )]
-pub mod library_by_recent {}
+pub mod library_by_recent {
+    pub(crate) use crate::LibraryEntry as Row;
+}
 
 #[reylo::sql(
     "
@@ -69,7 +76,9 @@ pub mod library_by_recent {}
     LIMIT 50 OFFSET :offset
 "
 )]
-pub mod library_by_title {}
+pub mod library_by_title {
+    pub(crate) use crate::LibraryEntry as Row;
+}
 
 #[reylo::sql(
     "
@@ -82,7 +91,9 @@ pub mod library_by_title {}
     LIMIT :limit OFFSET :offset
 "
 )]
-pub mod history_page {}
+pub mod history_page {
+    pub(crate) use crate::ReadEntry as Row;
+}
 
 #[reylo::sql(
     "
@@ -227,64 +238,14 @@ pub mod weekly_busiest_day {}
 )]
 pub mod weekly_days_with_reads {}
 
-impl From<recent_reads::Row> for crate::ReadEntry {
-    fn from(r: recent_reads::Row) -> Self {
-        Self {
-            book_id: r.book_id,
-            title: r.title,
-            author: r.author,
-            read_date: jiff_date(r.read_date),
-            has_cover: r.has_cover,
-        }
-    }
-}
-
-impl From<history_page::Row> for crate::ReadEntry {
-    fn from(r: history_page::Row) -> Self {
-        Self {
-            book_id: r.book_id,
-            title: r.title,
-            author: r.author,
-            read_date: jiff_date(r.read_date),
-            has_cover: r.has_cover,
-        }
-    }
-}
-
-impl From<library_by_recent::Row> for crate::LibraryEntry {
-    fn from(r: library_by_recent::Row) -> Self {
-        Self {
-            book_id: r.book_id,
-            title: r.title,
-            author: r.author,
-            read_count: r.read_count,
-            last_read_date: jiff_date(r.last_read_date),
-            has_cover: r.has_cover,
-        }
-    }
-}
-
-impl From<library_by_title::Row> for crate::LibraryEntry {
-    fn from(r: library_by_title::Row) -> Self {
-        Self {
-            book_id: r.book_id,
-            title: r.title,
-            author: r.author,
-            read_count: r.read_count,
-            last_read_date: jiff_date(r.last_read_date),
-            has_cover: r.has_cover,
-        }
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::{LibraryEntry, ReadEntry};
+    use cja::jiff::civil::Date;
 
     /// Runs every Reylo query against seeded rows: proves the inferred
-    /// non-null columns decode at runtime, the cardinalities hold, and the
-    /// chrono → jiff edge conversion is exact.
+    /// non-null columns decode at runtime and the cardinalities hold.
     #[sqlx::test]
     async fn every_query_decodes_against_seeded_rows(pool: sqlx::PgPool) {
         let a = uuid::Uuid::from_u128(1);
@@ -316,13 +277,7 @@ mod tests {
         assert_eq!(count_unique_books::Query.run(&pool).await.unwrap().count, 2);
         assert_eq!(reads_last_7_days::Query.run(&pool).await.unwrap().count, 2);
 
-        let recent: Vec<ReadEntry> = recent_reads::Query
-            .run(&pool)
-            .await
-            .unwrap()
-            .into_iter()
-            .map(ReadEntry::from)
-            .collect();
+        let recent: Vec<ReadEntry> = recent_reads::Query.run(&pool).await.unwrap();
         assert_eq!(recent.len(), 3);
 
         let lib: Vec<LibraryEntry> = library_by_title::Query {
@@ -331,10 +286,7 @@ mod tests {
         }
         .run(&pool)
         .await
-        .unwrap()
-        .into_iter()
-        .map(LibraryEntry::from)
-        .collect();
+        .unwrap();
         assert_eq!(lib.len(), 2, "inner join excludes the never-read book");
         let moon = lib.iter().find(|e| e.book_id == a).unwrap();
         assert_eq!(moon.read_count, 2);
@@ -356,10 +308,7 @@ mod tests {
         }
         .run(&pool)
         .await
-        .unwrap()
-        .into_iter()
-        .map(ReadEntry::from)
-        .collect();
+        .unwrap();
         assert!(
             hist.iter()
                 .any(|r| r.read_date == Date::new(2020, 2, 29).unwrap())
@@ -433,13 +382,21 @@ mod tests {
             1
         );
         assert!(weekly_reads::Query.run(&pool).await.unwrap().count >= 1);
-    }
 
-    #[test]
-    fn jiff_date_round_trips_edges() {
-        for (y, m, d) in [(1, 1, 1), (2024, 2, 29), (9999, 12, 31)] {
-            let n = NaiveDate::from_ymd_opt(y, m, d).unwrap();
-            assert_eq!(jiff_date(n).to_string(), n.to_string());
-        }
+        let dates = book_read_dates::Query { book_id: b }
+            .run(&pool)
+            .await
+            .unwrap();
+        assert_eq!(dates.len(), 1);
+        assert_eq!(dates[0].read_date, Date::new(2020, 2, 29).unwrap());
+        soft_delete_reads::Query { book_id: b }
+            .run(&pool)
+            .await
+            .unwrap();
+        let after = book_read_dates::Query { book_id: b }
+            .run(&pool)
+            .await
+            .unwrap();
+        assert_eq!(after.len(), 0, "soft-deleted reads are hidden");
     }
 }

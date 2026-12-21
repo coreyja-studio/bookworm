@@ -50,9 +50,8 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-rustl
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 kamadak-exif = "0.5"
 futures = "0.3"
-reylo = { version = "0.13", default-features = false, features = ["sqlx_0_9", "postgres", "uuid", "chrono"] }
-# Reylo maps DATE to chrono only; converted to jiff at the edge in src/queries.rs.
-chrono = { version = "0.4", default-features = false, features = ["std"] }
+# Unreleased: jiff support (reylosql/reylo#1100) is on main after v0.13.0.
+reylo = { git = "https://github.com/reylosql/reylo", rev = "fe922a63", default-features = false, features = ["sqlx_0_9", "postgres", "macros", "uuid", "jiff"] }
 
 [dev-dependencies]
 tracing-subscriber = { version = "0.3", features = ["json"] }
