@@ -21,7 +21,7 @@ module_name_repetitions = "allow"
 unsafe_code = "forbid"
 
 [dependencies]
-cja = { git = "https://github.com/coreyja/cja", rev = "7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85" }
+cja = { git = "https://github.com/coreyja/cja", rev = "4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07" }
 eyes-subscriber = "0.10"
 async-trait = "0.1"
 

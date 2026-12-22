@@ -6,7 +6,7 @@ use bookworm::WeeklyStats;
 // gather_weekly_stats — database tests
 // ---------------------------------------------------------------------------
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn gather_weekly_stats_counts_this_week_only(pool: sqlx::PgPool) {
     // Insert 2 books
     sqlx::query!(
@@ -52,7 +52,7 @@ async fn gather_weekly_stats_counts_this_week_only(pool: sqlx::PgPool) {
     assert!(stats.days_with_reads >= 1);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn gather_weekly_stats_new_unique_books_this_week(pool: sqlx::PgPool) {
     let old_book = uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
     let new_book = uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000002").unwrap();
@@ -92,7 +92,7 @@ async fn gather_weekly_stats_new_unique_books_this_week(pool: sqlx::PgPool) {
     assert_eq!(stats.unique_books_all_time, 2);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn gather_weekly_stats_empty_database(pool: sqlx::PgPool) {
     let stats = bookworm::gather_weekly_stats(&pool).await.unwrap();
 
@@ -105,7 +105,7 @@ async fn gather_weekly_stats_empty_database(pool: sqlx::PgPool) {
     assert_eq!(stats.days_with_reads, 0);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn gather_weekly_stats_ignores_deleted_reads(pool: sqlx::PgPool) {
     let book_id = uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
 
@@ -132,7 +132,7 @@ async fn gather_weekly_stats_ignores_deleted_reads(pool: sqlx::PgPool) {
     assert_eq!(stats.total_reads_all_time, 0);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn gather_weekly_stats_busiest_day_picks_highest(pool: sqlx::PgPool) {
     let book_id = uuid::Uuid::parse_str("00000000-0000-0000-0000-000000000001").unwrap();
 
@@ -290,7 +290,7 @@ fn build_weekly_email_html_no_milestone_when_already_past() {
 // send_weekly_email — skip on zero reads
 // ---------------------------------------------------------------------------
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn send_weekly_email_skips_when_no_reads(pool: sqlx::PgPool) {
     let app_state = bookworm::AppState::for_testing(pool);
     let result = bookworm::send_weekly_email(app_state).await;

@@ -13,7 +13,7 @@ jobs:
     runs-on: ubuntu-latest
     services:
       postgres:
-        image: postgres:16
+        image: postgres:15
         env:
           POSTGRES_USER: postgres
           POSTGRES_PASSWORD: postgres
@@ -58,8 +58,21 @@ jobs:
           cargo sqlx --version | grep -F '0.9.0'
           test -f sqlx.toml
 
-      - name: Run migrations
-        run: sqlx migrate run
+      - name: Install pinned cja-cli
+        run: |
+          grep '^cja = ' Cargo.toml | grep -F 'rev = "4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07"'
+          cargo install --locked --root "$RUNNER_TEMP/cja" --git https://github.com/coreyja/cja --rev 4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07 cja-cli
+          cargo install --root "$RUNNER_TEMP/cja" --list | grep '^cja-cli ' | grep -F '4b5b3a2'
+          echo "$RUNNER_TEMP/cja/bin" >> "$GITHUB_PATH"
+
+      - name: Run migrations (cja locked revision + app)
+        run: cja migrate run
+
+      - name: Verify migrations and schema contract
+        run: |
+          out=$(cja migrate status)
+          printf '%s\n' "$out"
+          grep -E '^[[:space:]]*pending: 0$' <<<"$out"
 
       - name: Run clippy
         run: cargo clippy --all-targets -- -D warnings

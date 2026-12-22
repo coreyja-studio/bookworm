@@ -405,7 +405,7 @@ dependencies = [
 [[package]]
 name = "cja"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07#4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07"
 dependencies = [
  "async-trait",
  "axum",
@@ -430,6 +430,7 @@ dependencies = [
  "percent-encoding",
  "prost",
  "reqwest",
+ "ring",
  "rustls",
  "rustls-platform-verifier",
  "serde",
@@ -453,7 +454,7 @@ dependencies = [
 [[package]]
 name = "cja-macros"
 version = "0.0.1"
-source = "git+https://github.com/coreyja/cja?rev=7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85#7fecf45dea0a1b3b2a6d0f3b0a0ffa6779bb8c85"
+source = "git+https://github.com/coreyja/cja?rev=4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07#4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07"
 dependencies = [
  "proc-macro2",
  "quote",
