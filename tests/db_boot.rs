@@ -7,6 +7,11 @@ use sqlx::{Connection, PgConnection, PgPool, Row, migrate::Migrator, postgres::P
 
 const BOOT_TIMEOUT: Duration = Duration::from_secs(60);
 const PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+/// How long both concurrent boots get to show up polling cja's lock.
+const CONTENTION_TIMEOUT: Duration = Duration::from_secs(10);
+/// Outer deadline per test. Covers every database wait not bounded more
+/// tightly, with room for the three sequential boots in the longest test.
+const TEST_TIMEOUT: Duration = Duration::from_secs(240);
 
 /// The cja migration that Bookworm's pre-adoption ledger lacks.
 const NEW_CJA_VERSION: i64 = 20_261_219_120_000;
@@ -36,7 +41,7 @@ const BASELINE_VERSIONS: [i64; 16] = [
 ];
 
 async fn within<T>(limit: Duration, what: &str, fut: impl Future<Output = T>) -> T {
-    tokio::time::timeout(limit, fut)
+    tokio::time::timeout(limit, Box::pin(fut))
         .await
         .unwrap_or_else(|_| panic!("timed out after {limit:?}: {what}"))
 }
@@ -76,20 +81,29 @@ async fn session_advisory_locks(conn: &mut PgConnection) -> i64 {
     .expect("count advisory locks")
 }
 
-/// Polls until no advisory lock remains, failing after `PROBE_TIMEOUT`.
+/// Polls until no advisory lock remains. The whole drain, including every
+/// query, is bounded by `PROBE_TIMEOUT`.
 async fn wait_for_zero_advisory_locks(conn: &mut PgConnection) {
-    let deadline = tokio::time::Instant::now() + PROBE_TIMEOUT;
-    loop {
-        let n = session_advisory_locks(conn).await;
-        if n == 0 {
-            return;
+    within(PROBE_TIMEOUT, "advisory locks to drain", async {
+        while session_advisory_locks(conn).await != 0 {
+            tokio::time::sleep(Duration::from_millis(50)).await;
         }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "{n} advisory lock(s) still held after {PROBE_TIMEOUT:?}"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
+    })
+    .await;
+}
+
+/// Runs a single-row scalar query on `conn`, bounded by `PROBE_TIMEOUT`.
+async fn probe_scalar<T>(conn: &mut PgConnection, what: &str, sql: &'static str, key: i64) -> T
+where
+    T: Send + Unpin + for<'r> sqlx::Decode<'r, sqlx::Postgres> + sqlx::Type<sqlx::Postgres>,
+{
+    within(
+        PROBE_TIMEOUT,
+        what,
+        sqlx::query_scalar(sql).bind(key).fetch_one(&mut *conn),
+    )
+    .await
+    .unwrap_or_else(|e| panic!("{what}: {e}"))
 }
 
 /// Whether a specific bigint advisory lock key is held in this database.
@@ -116,19 +130,27 @@ async fn assert_boot_locks_released(conn: &mut PgConnection) {
 
 /// `(version, success)` rows of the ledger, ordered by version.
 async fn ledger(conn: &mut PgConnection) -> Vec<(i64, bool)> {
-    sqlx::query_as("SELECT version, success FROM _sqlx_migrations ORDER BY version")
-        .fetch_all(&mut *conn)
-        .await
-        .expect("read ledger")
+    within(
+        PROBE_TIMEOUT,
+        "read ledger",
+        sqlx::query_as("SELECT version, success FROM _sqlx_migrations ORDER BY version")
+            .fetch_all(&mut *conn),
+    )
+    .await
+    .expect("read ledger")
 }
 
 /// Full ledger snapshot including install metadata.
 async fn ledger_snapshot(conn: &mut PgConnection) -> Vec<(i64, Vec<u8>, String, i64)> {
-    sqlx::query(
-        "SELECT version, checksum, installed_on::text AS installed_on, execution_time \
-         FROM _sqlx_migrations ORDER BY version",
+    within(
+        PROBE_TIMEOUT,
+        "snapshot ledger",
+        sqlx::query(
+            "SELECT version, checksum, installed_on::text AS installed_on, execution_time \
+             FROM _sqlx_migrations ORDER BY version",
+        )
+        .fetch_all(&mut *conn),
     )
-    .fetch_all(&mut *conn)
     .await
     .expect("snapshot ledger")
     .into_iter()
@@ -156,11 +178,29 @@ fn merged_forward_versions() -> Vec<i64> {
 
 #[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn schema_contract_passes(pool: PgPool) {
+    within(
+        TEST_TIMEOUT,
+        "schema_contract_passes",
+        schema_contract_passes_body(pool),
+    )
+    .await;
+}
+
+async fn schema_contract_passes_body(pool: PgPool) {
     cja::db::check_schema(&pool).await.unwrap();
 }
 
 #[sqlx::test(migrations = false)]
 async fn fresh_bootstrap_applies_merged_set(pool: PgPool) {
+    within(
+        TEST_TIMEOUT,
+        "fresh_bootstrap_applies_merged_set",
+        fresh_bootstrap_applies_merged_set_body(pool),
+    )
+    .await;
+}
+
+async fn fresh_bootstrap_applies_merged_set_body(pool: PgPool) {
     let booted = boot(options(&pool)).await;
     let mut conn = probe(&pool).await;
 
@@ -183,6 +223,15 @@ async fn fresh_bootstrap_applies_merged_set(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn boot_pool_connections_keep_new_york_timezone(pool: PgPool) {
+    within(
+        TEST_TIMEOUT,
+        "boot_pool_connections_keep_new_york_timezone",
+        boot_pool_connections_keep_new_york_timezone_body(pool),
+    )
+    .await;
+}
+
+async fn boot_pool_connections_keep_new_york_timezone_body(pool: PgPool) {
     let booted = boot(options(&pool)).await;
     assert_eq!(booted.options().get_max_connections(), 5);
 
@@ -221,6 +270,15 @@ async fn boot_pool_connections_keep_new_york_timezone(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn boots_over_pre_adoption_ledger_without_reapplying_ddl(pool: PgPool) {
+    within(
+        TEST_TIMEOUT,
+        "boots_over_pre_adoption_ledger_without_reapplying_ddl",
+        boots_over_pre_adoption_ledger_without_reapplying_ddl_body(pool),
+    )
+    .await;
+}
+
+async fn boots_over_pre_adoption_ledger_without_reapplying_ddl_body(pool: PgPool) {
     // Reproduce the edbb34e ledger: everything except cja's newest migration.
     let pre = Migrator::with_migrations(
         bookworm::MIGRATOR
@@ -290,7 +348,7 @@ async fn boots_over_pre_adoption_ledger_without_reapplying_ddl(pool: PgPool) {
     assert!(!first.is_closed());
     assert_eq!(session_advisory_locks(&mut conn).await, 0);
     assert_boot_locks_released(&mut conn).await;
-    first.close().await;
+    within(PROBE_TIMEOUT, "close first boot pool", first.close()).await;
 
     // Boot 2 is a no-op.
     let second = boot(options(&pool)).await;
@@ -301,12 +359,24 @@ async fn boots_over_pre_adoption_ledger_without_reapplying_ddl(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn concurrent_boots_wait_on_cja_lock(pool: PgPool) {
+    within(
+        TEST_TIMEOUT,
+        "concurrent_boots_wait_on_cja_lock",
+        concurrent_boots_wait_on_cja_lock_body(pool),
+    )
+    .await;
+}
+
+async fn concurrent_boots_wait_on_cja_lock_body(pool: PgPool) {
     let mut holder = probe(&pool).await;
-    sqlx::query("SELECT pg_advisory_lock($1)")
-        .bind(cja::db::MIGRATION_LOCK_ID)
-        .execute(&mut holder)
-        .await
-        .unwrap();
+    let locked: bool = probe_scalar(
+        &mut holder,
+        "holder acquires cja lock",
+        "SELECT true FROM pg_advisory_lock($1)",
+        cja::db::MIGRATION_LOCK_ID,
+    )
+    .await;
+    assert!(locked);
 
     let opts = options(&pool);
     let a = tokio::spawn(bookworm::connect_db_pool(
@@ -317,40 +387,46 @@ async fn concurrent_boots_wait_on_cja_lock(pool: PgPool) {
     ));
 
     let mut watcher = probe(&pool).await;
-    let deadline = tokio::time::Instant::now() + Duration::from_secs(10);
-    loop {
-        let waiting: i64 = sqlx::query_scalar(
-            "SELECT count(DISTINCT application_name) FROM pg_stat_activity \
-             WHERE application_name IN ('bw1354-boot-a', 'bw1354-boot-b') \
-             AND query LIKE 'SELECT pg_try_advisory_lock%'",
-        )
-        .fetch_one(&mut watcher)
-        .await
-        .unwrap();
-        if waiting == 2 {
-            break;
-        }
-        assert!(
-            tokio::time::Instant::now() < deadline,
-            "both boots should poll cja's lock (saw {waiting})"
-        );
-        tokio::time::sleep(Duration::from_millis(50)).await;
-    }
-
-    assert!(!a.is_finished());
-    assert!(!b.is_finished());
-    let no_ledger: bool =
-        sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NULL")
+    // The whole observation, including each query, must finish inside the
+    // deadline; a match that arrives late is a failure, not a pass.
+    within(CONTENTION_TIMEOUT, "both boots to poll cja's lock", async {
+        loop {
+            let waiting: i64 = sqlx::query_scalar(
+                "SELECT count(DISTINCT application_name) FROM pg_stat_activity \
+                 WHERE datname = current_database() \
+                 AND application_name IN ('bw1354-boot-a', 'bw1354-boot-b') \
+                 AND query LIKE 'SELECT pg_try_advisory_lock%'",
+            )
             .fetch_one(&mut watcher)
             .await
             .unwrap();
+            if waiting == 2 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    })
+    .await;
+
+    assert!(!a.is_finished());
+    assert!(!b.is_finished());
+    let no_ledger: bool = within(
+        PROBE_TIMEOUT,
+        "ledger absence check",
+        sqlx::query_scalar("SELECT to_regclass('public._sqlx_migrations') IS NULL")
+            .fetch_one(&mut watcher),
+    )
+    .await
+    .unwrap();
     assert!(no_ledger, "nothing may migrate while the lock is held");
 
-    let unlocked: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-        .bind(cja::db::MIGRATION_LOCK_ID)
-        .fetch_one(&mut holder)
-        .await
-        .unwrap();
+    let unlocked: bool = probe_scalar(
+        &mut holder,
+        "holder releases cja lock",
+        "SELECT pg_advisory_unlock($1)",
+        cja::db::MIGRATION_LOCK_ID,
+    )
+    .await;
     assert!(unlocked);
 
     let (ra, rb) = within(BOOT_TIMEOUT, "concurrent boots", async {
@@ -375,16 +451,28 @@ async fn concurrent_boots_wait_on_cja_lock(pool: PgPool) {
 
 #[sqlx::test(migrations = false)]
 async fn failed_migration_releases_boot_lock(pool: PgPool) {
+    within(
+        TEST_TIMEOUT,
+        "failed_migration_releases_boot_lock",
+        failed_migration_releases_boot_lock_body(pool),
+    )
+    .await;
+}
+
+async fn failed_migration_releases_boot_lock_body(pool: PgPool) {
     let mut conn = probe(&pool).await;
     sqlx::query("CREATE TABLE public.books (x int)")
         .execute(&mut conn)
         .await
         .unwrap();
 
-    let booted: PgPool = bookworm::db_pool_options()
-        .connect_with(options(&pool))
-        .await
-        .unwrap();
+    let booted: PgPool = within(
+        PROBE_TIMEOUT,
+        "connect failing boot pool",
+        bookworm::db_pool_options().connect_with(options(&pool)),
+    )
+    .await
+    .unwrap();
     let err = within(BOOT_TIMEOUT, "failing migrate", bookworm::migrate(&booted))
         .await
         .expect_err("migration must fail on the pre-existing books table");
@@ -408,17 +496,21 @@ async fn failed_migration_releases_boot_lock(pool: PgPool) {
     // The lock is released while the pool is still live.
     assert!(!booted.is_closed());
     assert!(!advisory_lock_held(&mut conn, cja::db::MIGRATION_LOCK_ID).await);
-    let got: bool = sqlx::query_scalar("SELECT pg_try_advisory_lock($1)")
-        .bind(cja::db::MIGRATION_LOCK_ID)
-        .fetch_one(&mut conn)
-        .await
-        .unwrap();
+    let got: bool = probe_scalar(
+        &mut conn,
+        "reacquire cja lock",
+        "SELECT pg_try_advisory_lock($1)",
+        cja::db::MIGRATION_LOCK_ID,
+    )
+    .await;
     assert!(got, "cja's boot lock must be free after a failed migration");
-    let released: bool = sqlx::query_scalar("SELECT pg_advisory_unlock($1)")
-        .bind(cja::db::MIGRATION_LOCK_ID)
-        .fetch_one(&mut conn)
-        .await
-        .unwrap();
+    let released: bool = probe_scalar(
+        &mut conn,
+        "release reacquired cja lock",
+        "SELECT pg_advisory_unlock($1)",
+        cja::db::MIGRATION_LOCK_ID,
+    )
+    .await;
     assert!(released);
     // sqlx's own migrator lock is freed when cja closes the backend, which
     // Postgres processes asynchronously, so poll for it.
