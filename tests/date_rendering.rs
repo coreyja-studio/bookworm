@@ -39,7 +39,7 @@ async fn read(pool: &PgPool, book_id: uuid::Uuid, date: &str) {
         .unwrap();
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn history_renders_fixed_dates_newest_first(pool: PgPool) {
     let older = book(&pool, "January Book").await;
     let newer = book(&pool, "March Book").await;
@@ -51,7 +51,7 @@ async fn history_renders_fixed_dates_newest_first(pool: PgPool) {
     assert!(march < january);
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn book_detail_renders_first_last_and_timeline_dates(pool: PgPool) {
     let id = book(&pool, "Twice Read").await;
     read(&pool, id, "2026-01-05").await;
@@ -63,7 +63,7 @@ async fn book_detail_renders_first_last_and_timeline_dates(pool: PgPool) {
     assert!(html.contains("March 14, 2026"));
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn library_uses_latest_read_date_for_value_and_recent_sort(pool: PgPool) {
     let older = book(&pool, "A Older").await;
     let newer = book(&pool, "Z Newer").await;
@@ -76,7 +76,7 @@ async fn library_uses_latest_read_date_for_value_and_recent_sort(pool: PgPool) {
     assert!(html.find("Z Newer").unwrap() < html.find("A Older").unwrap());
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "bookworm::MIGRATOR")]
 async fn progress_uses_utc_calendar_countdown(pool: PgPool) {
     async fn days_left(pool: &PgPool) -> i32 {
         sqlx::query_scalar(

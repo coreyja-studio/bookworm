@@ -139,7 +139,7 @@ async fn partial_failure_records_accepted_messages_and_does_not_claim_completion
     );
 }
 
-#[sqlx::test]
+#[sqlx::test(migrator = "crate::MIGRATOR")]
 async fn no_reads_skips_email_without_needing_smtp_configuration(pool: sqlx::PgPool) {
     let (result, events) = capture(send_weekly_email(AppState::for_testing(pool))).await;
     result.unwrap();

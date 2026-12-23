@@ -15,9 +15,15 @@ use cja::{
 };
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 use serde::{Deserialize, Serialize};
-use sqlx::{PgPool, postgres::PgPoolOptions};
+use sqlx::{
+    PgPool,
+    postgres::{PgConnectOptions, PgPoolOptions},
+};
 
 pub use cja::Result;
+
+// Merged cja + app migrations for #[sqlx::test(migrator = "bookworm::MIGRATOR")]. Tests only; boot uses migrate().
+cja::combined_migrator!();
 
 fn utc_today() -> cja::jiff::civil::Date {
     cja::jiff::Timestamp::now()
@@ -128,12 +134,10 @@ impl cja::app_state::AppState for AppState {
     }
 }
 
-#[tracing::instrument(err)]
-pub async fn setup_db_pool() -> cja::Result<PgPool> {
-    const MIGRATION_LOCK_ID: i64 = 0xB0_0B_00_0B_00_0B_00;
-
-    let database_url = std::env::var("DATABASE_URL").wrap_err("DATABASE_URL must be set")?;
-    let pool = PgPoolOptions::new()
+/// Pool options used at boot: five connections, each pinned to `America/New_York`.
+#[must_use]
+pub fn db_pool_options() -> PgPoolOptions {
+    PgPoolOptions::new()
         .max_connections(5)
         .after_connect(|conn, _meta| {
             Box::pin(async move {
@@ -143,27 +147,30 @@ pub async fn setup_db_pool() -> cja::Result<PgPool> {
                 Ok(())
             })
         })
-        .connect(&database_url)
-        .await?;
+}
 
-    sqlx::query!("SELECT pg_advisory_lock($1)", MIGRATION_LOCK_ID)
-        .execute(&pool)
-        .await?;
+/// Apply cja's framework migrations and the app's under cja's boot lock.
+pub async fn migrate(pool: &PgPool) -> cja::Result<()> {
+    cja::db::migrate_all(pool, &sqlx::migrate!()).await
+}
 
-    sqlx::migrate!().run(&pool).await?;
-
-    let unlock_result = sqlx::query!("SELECT pg_advisory_unlock($1)", MIGRATION_LOCK_ID)
-        .fetch_one(&pool)
-        .await?
-        .pg_advisory_unlock;
-
-    match unlock_result {
-        Some(true) => tracing::info!("Migration lock unlocked"),
-        Some(false) => tracing::warn!("Failed to unlock migration lock"),
-        None => return Err(eyre!("Failed to unlock migration lock")),
-    }
-
+/// Connect the boot pool and migrate it.
+// skip_all: PgConnectOptions' Debug output can include the password.
+#[tracing::instrument(skip_all, err)]
+pub async fn connect_db_pool(options: PgConnectOptions) -> cja::Result<PgPool> {
+    let pool = db_pool_options()
+        .connect_with(options)
+        .await
+        .wrap_err("failed to connect to the database")?;
+    migrate(&pool).await?;
     Ok(pool)
+}
+
+#[tracing::instrument(err)]
+pub async fn setup_db_pool() -> cja::Result<PgPool> {
+    let database_url = std::env::var("DATABASE_URL").wrap_err("DATABASE_URL must be set")?;
+    let options: PgConnectOptions = database_url.parse().wrap_err("invalid DATABASE_URL")?;
+    connect_db_pool(options).await
 }
 
 // ---------------------------------------------------------------------------
