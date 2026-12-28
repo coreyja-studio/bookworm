@@ -38,9 +38,36 @@ jobs:
         with:
           context: .
           push: false
+          load: true
+          tags: bookworm:ci
           build-args: GIT_SHA=${{ github.sha }}
           cache-from: type=gha
           cache-to: type=gha,mode=max
+      - name: Start the image the way attic does
+        shell: bash
+        run: |
+          # ldd reports a glibc version mismatch on stderr.
+          libraries=$(docker run --rm bookworm:ci ldd /app/bookworm 2>&1) || true
+          echo "$libraries"
+          [[ "$libraries" == *"libc.so.6 => /"* ]]
+          [[ "$libraries" != *"not found"* ]]
+          docker run --rm bookworm:ci test ! -e /data
+
+          # Runs the binary directly: no volume, TS_AUTHKEY, tailscaled or network.
+          expect_error() {
+            local expected=$1 status=0 output
+            shift
+            output=$(timeout 60 docker run --rm --network none --read-only \
+              "$@" bookworm:ci /app/bookworm 2>&1) || status=$?
+            echo "$output"
+            [[ "$status" -eq 1 && "$output" == *"$expected"* ]]
+          }
+          expect_error "DATABASE_URL must be set"
+          expect_error "SMTP_HOST must be set" -e SETEC_SERVER=http://127.0.0.1:9
+          # Also proves that the image was built with tailnet support.
+          expect_error "TS_WIF_PROVIDER must be set" \
+            -e SETEC_SERVER=http://127.0.0.1:9 -e SETEC_TRANSPORT=tailnet \
+            -e SMTP_HOST=smtp.example.test -e WEEKLY_EMAIL_RECIPIENTS=reader@example.test
 
   ready:
     if: always()
