@@ -161,3 +161,136 @@ fn empty_and_malformed_recipient_lists_are_errors() {
     }
     assert_eq!(parse_recipients(" , one@example.test, ").unwrap().len(), 1);
 }
+
+/// An environment holding only `vars`.
+fn env_with(
+    vars: &[(&'static str, &str)],
+) -> impl Fn(&str) -> std::result::Result<String, VarError> {
+    let vars: std::collections::HashMap<String, String> = vars
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+    move |name| vars.get(name).cloned().ok_or(VarError::NotPresent)
+}
+
+/// The error for otherwise valid settings, with `name` changed. Checks that
+/// none of the made-up addresses is in it.
+fn settings_error(
+    name: &str,
+    changed: &std::result::Result<String, VarError>,
+) -> color_eyre::Report {
+    let valid = env_with(&[
+        ("SMTP_HOST", "smtp.example.test"),
+        ("WEEKLY_EMAIL_RECIPIENTS", "reader@example.test"),
+        ("SMTP_FROM", "Books <books@example.test>"),
+    ]);
+    check_settings(&valid).expect("the unchanged settings are valid");
+    let error = check_settings(&|key: &str| {
+        if key == name {
+            changed.clone()
+        } else {
+            valid(key)
+        }
+    })
+    .expect_err("an invalid setting was accepted");
+    for text in [format!("{error:#}"), format!("{error:?}")] {
+        assert!(!text.contains("example"), "{name} leaked");
+    }
+    error
+}
+
+#[tokio::test]
+async fn without_setec_the_login_comes_from_both_variables() {
+    let pool = crate::db_pool_options()
+        .connect_lazy("postgres://nobody@127.0.0.1:9/none")
+        .unwrap();
+    let state = AppState::for_testing(pool);
+    let env = env_with(&[("SMTP_USERNAME", "name"), ("SMTP_PASSWORD", "pass")]);
+    let credentials = smtp_credentials(&state, &env).unwrap();
+    assert_eq!(credentials, Credentials::new("name".into(), "pass".into()));
+
+    for (present, missing) in [
+        ("SMTP_PASSWORD", "SMTP_USERNAME must be set"),
+        ("SMTP_USERNAME", "SMTP_PASSWORD must be set"),
+    ] {
+        let error = smtp_credentials(&state, &env_with(&[(present, "x")]))
+            .expect_err("a missing variable was accepted");
+        assert_eq!(error.to_string(), missing);
+    }
+}
+
+#[test]
+fn settings_pass_without_a_from_address() {
+    check_settings(&env_with(&[
+        ("SMTP_HOST", "smtp.example.test"),
+        (
+            "WEEKLY_EMAIL_RECIPIENTS",
+            "one@example.test, Two <two@example.test>",
+        ),
+    ]))
+    .unwrap();
+}
+
+#[test]
+fn a_bad_smtp_host_is_named() {
+    let malformed = "SMTP_HOST must be a host name without a scheme or port";
+    for (value, expected) in [
+        ("", "SMTP_HOST must be set"),
+        (" \t", "SMTP_HOST must be set"),
+        ("smtp.example.test:587", malformed),
+        ("smtp://smtp.example.test", malformed),
+        ("smtp..example.test", malformed),
+        (" smtp.example.test", malformed),
+    ] {
+        let error = settings_error("SMTP_HOST", &Ok(value.to_owned()));
+        assert_eq!(format!("{error:#}"), expected, "{value:?}");
+    }
+    let error = settings_error("SMTP_HOST", &Err(VarError::NotPresent));
+    assert_eq!(format!("{error:#}"), "SMTP_HOST must be set");
+}
+
+#[test]
+fn bad_recipients_are_named() {
+    for (value, expected) in [
+        (
+            "",
+            "WEEKLY_EMAIL_RECIPIENTS must contain at least one address",
+        ),
+        (
+            " , ",
+            "WEEKLY_EMAIL_RECIPIENTS must contain at least one address",
+        ),
+        (
+            "reader@example.test, not-an-example",
+            "Invalid recipient address in WEEKLY_EMAIL_RECIPIENTS",
+        ),
+    ] {
+        let error = settings_error("WEEKLY_EMAIL_RECIPIENTS", &Ok(value.to_owned()));
+        assert_eq!(error.to_string(), expected, "{value:?}");
+    }
+    let error = settings_error("WEEKLY_EMAIL_RECIPIENTS", &Err(VarError::NotPresent));
+    assert_eq!(format!("{error:#}"), "WEEKLY_EMAIL_RECIPIENTS must be set");
+}
+
+#[test]
+fn a_bad_from_address_is_named() {
+    let error = settings_error("SMTP_FROM", &Ok("not-an-example".to_owned()));
+    assert_eq!(error.to_string(), "Invalid SMTP_FROM address");
+}
+
+#[test]
+fn settings_that_are_not_unicode_are_named_and_not_shown() {
+    use std::os::unix::ffi::OsStringExt as _;
+    let value = std::ffi::OsString::from_vec(b"reader@example.test\xff".to_vec());
+    for (name, expected) in [
+        ("SMTP_HOST", "SMTP_HOST must be set"),
+        (
+            "WEEKLY_EMAIL_RECIPIENTS",
+            "WEEKLY_EMAIL_RECIPIENTS must be set",
+        ),
+        ("SMTP_FROM", "Invalid SMTP_FROM address"),
+    ] {
+        let error = settings_error(name, &Err(VarError::NotUnicode(value.clone())));
+        assert_eq!(format!("{error:#}"), expected);
+    }
+}

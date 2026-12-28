@@ -13,6 +13,7 @@ use cja::{
     },
     server::cookies::CookieKey,
 };
+use lettre::transport::smtp::authentication::Credentials;
 use maud::{DOCTYPE, Markup, PreEscaped, html};
 use serde::{Deserialize, Serialize};
 use sqlx::{
@@ -60,6 +61,7 @@ mod date_tests {
 }
 
 pub mod observability;
+mod secrets;
 mod weekly_email;
 pub use weekly_email::send_weekly_email;
 
@@ -70,12 +72,36 @@ pub struct AppState {
     http_client: reqwest::Client,
     imgproxy_url: Option<String>,
     app_base_url: Option<String>,
+    /// The SMTP login from setec. `None` means the weekly email reads
+    /// `SMTP_USERNAME` and `SMTP_PASSWORD` when it sends.
+    smtp_credentials: Option<Credentials>,
 }
 
 impl AppState {
-    pub async fn from_env() -> color_eyre::Result<Self> {
+    /// Reads secrets from setec when `SETEC_SERVER` is set, and from the
+    /// environment otherwise. The refresher exists only in setec mode and must
+    /// run under the supervisor.
+    pub async fn from_env() -> color_eyre::Result<(Self, Option<cja_secret::Refresher>)> {
+        if let Some((boot, refresher)) = secrets::load_from_env().await? {
+            return Ok((Self::from_boot_secrets(boot).await?, Some(refresher)));
+        }
         let db = setup_db_pool().await?;
         let cookie_key = CookieKey::from_env_or_generate()?;
+        Ok((Self::new(db, cookie_key, None)?, None))
+    }
+
+    /// Validates `COOKIE_KEY`, connects and migrates, then builds the state.
+    async fn from_boot_secrets(boot: secrets::BootSecrets) -> color_eyre::Result<Self> {
+        let cookie_key = CookieKey::from_env_or_generate()?;
+        let db = connect_db_pool(boot.database).await?;
+        Self::new(db, cookie_key, Some(boot.smtp_credentials))
+    }
+
+    fn new(
+        db: PgPool,
+        cookie_key: CookieKey,
+        smtp_credentials: Option<Credentials>,
+    ) -> color_eyre::Result<Self> {
         let http_client = reqwest::Client::builder()
             .user_agent("Byte/1.0 (contact: corey@coreyja.com)")
             .build()?;
@@ -87,6 +113,7 @@ impl AppState {
             http_client,
             imgproxy_url,
             app_base_url,
+            smtp_credentials,
         })
     }
 
@@ -104,6 +131,7 @@ impl AppState {
             http_client,
             imgproxy_url: None,
             app_base_url: None,
+            smtp_credentials: None,
         }
     }
 
