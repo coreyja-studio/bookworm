@@ -24,6 +24,9 @@ gets up to three seconds. The 30 + 5 + 3 = 38-second path leaves 22 seconds
 under Fly's configured 60-second shutdown window. It does not change
 idle/autostop behavior.
 An abrupt platform termination can still interrupt work.
+In setec mode (see the README) the `Supervisor` also runs `secret-refresh`,
+which keeps the tailnet node alive. If that task ends before
+shutdown, the process ends with an error, so that Docker restarts it.
 
 Manifest registration is bounded to ten seconds and precedes heartbeats. A
 registration failure logs a warning and lets the app run without heartbeats.

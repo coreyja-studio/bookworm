@@ -5,9 +5,13 @@ use lettre::{
     message::{Mailbox, header::ContentType},
     transport::smtp::authentication::Credentials,
 };
+use std::env::VarError;
 
 #[cfg(test)]
 mod tests;
+
+/// Reads one environment variable. Passed in so that tests can supply values.
+pub(crate) type EnvLookup<'a> = &'a dyn Fn(&str) -> std::result::Result<String, VarError>;
 
 pub async fn send_weekly_email(app_state: AppState) -> Result<()> {
     attempt(send(app_state)).await
@@ -39,8 +43,7 @@ async fn send(app_state: AppState) -> Result<()> {
     }
     let html = build_weekly_email_html(&stats).into_string();
     let smtp_host = std::env::var("SMTP_HOST").wrap_err("SMTP_HOST must be set")?;
-    let smtp_username = std::env::var("SMTP_USERNAME").wrap_err("SMTP_USERNAME must be set")?;
-    let smtp_password = std::env::var("SMTP_PASSWORD").wrap_err("SMTP_PASSWORD must be set")?;
+    let credentials = smtp_credentials(&app_state, &|key: &str| std::env::var(key))?;
     let from_address = std::env::var("SMTP_FROM")
         .unwrap_or_else(|_| "Bookworm <bookworm@updates.coreyja.com>".to_string());
     let recipients =
@@ -54,9 +57,52 @@ async fn send(app_state: AppState) -> Result<()> {
     let mailer: AsyncSmtpTransport<Tokio1Executor> =
         AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&smtp_host)
             .wrap_err("Failed to create SMTP transport")?
-            .credentials(Credentials::new(smtp_username, smtp_password))
+            .credentials(credentials)
             .build();
     send_messages(&mailer, &from, &recipients, &subject, &html).await
+}
+
+/// The login from setec when there is one, and the environment's otherwise.
+pub(crate) fn smtp_credentials(app_state: &AppState, env: EnvLookup<'_>) -> Result<Credentials> {
+    if let Some(credentials) = &app_state.smtp_credentials {
+        return Ok(credentials.clone());
+    }
+    let username = env("SMTP_USERNAME").wrap_err("SMTP_USERNAME must be set")?;
+    let password = env("SMTP_PASSWORD").wrap_err("SMTP_PASSWORD must be set")?;
+    Ok(Credentials::new(username, password))
+}
+
+/// Checks the settings that `send` reads only when there is something to send,
+/// so that a wrong one can stop the boot instead of going unnoticed for months.
+/// Errors name the variable and never show its value, so every `VarError` is
+/// dropped: `VarError::NotUnicode` prints it.
+pub(crate) fn check_settings(env: EnvLookup<'_>) -> Result<()> {
+    let host = env("SMTP_HOST")
+        .ok()
+        .filter(|host| !host.trim().is_empty())
+        .ok_or_else(|| eyre!("SMTP_HOST must be set"))?;
+    // lettre makes this check only once it is connected.
+    if rustls::pki_types::ServerName::try_from(host.as_str()).is_err() {
+        return Err(eyre!(
+            "SMTP_HOST must be a host name without a scheme or port"
+        ));
+    }
+    AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&host)
+        .wrap_err("Failed to create SMTP transport for SMTP_HOST")?;
+
+    let recipients =
+        env("WEEKLY_EMAIL_RECIPIENTS").map_err(|_| eyre!("WEEKLY_EMAIL_RECIPIENTS must be set"))?;
+    parse_recipients(&recipients)?;
+
+    match env("SMTP_FROM") {
+        Ok(from) => {
+            from.parse::<Mailbox>()
+                .wrap_err("Invalid SMTP_FROM address")?;
+        }
+        Err(VarError::NotPresent) => {}
+        Err(VarError::NotUnicode(_)) => return Err(eyre!("Invalid SMTP_FROM address")),
+    }
+    Ok(())
 }
 
 fn parse_recipients(value: &str) -> Result<Vec<Mailbox>> {

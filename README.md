@@ -20,4 +20,36 @@ sqlx database create && cja migrate run && cja migrate status
 cargo test --all-targets
 ```
 
-A cja bump updates the rev in `Cargo.toml`, this README and `.github/workflows/_rust-checks.yml` together.
+A cja bump updates the rev of `cja` and both `cja-secret` entries in `Cargo.toml`, this README and `.github/workflows/_rust-checks.yml` together.
+
+## Configuration
+
+Settings are environment variables. Secrets come from one of two places, and `SETEC_SERVER` is the only switch.
+
+**Without `SETEC_SERVER`** (Fly, local development, tests and CI), secrets are environment variables too. The SMTP settings are read when the weekly email is sent, so a missing one fails only that send.
+
+**With `SETEC_SERVER`** (attic), the app reads these two secrets from [setec](https://github.com/tailscale/setec) at boot. Both are required, and the variables they replace are ignored:
+
+| setec name | replaces |
+| --- | --- |
+| `attic/bookworm/database-url` | `DATABASE_URL` |
+| `attic/bookworm/mailpace-token` | `SMTP_USERNAME` and `SMTP_PASSWORD` (MailPace uses one token for both) |
+
+- A missing, empty or malformed secret stops the boot with an error that names it.
+- `database-url` must name its database and may use only parameters sqlx supports. Neon's `channel_binding` fails the boot, because sqlx would log its value.
+- Every other setting stays an environment variable. `SMTP_HOST` and `WEEKLY_EMAIL_RECIPIENTS`, and `SMTP_FROM` if it is set, are also checked at boot. The email reads them only when it sends, and it skips weeks without reads, so a wrong value could otherwise go unnoticed for months.
+- Values are read once. Restart the app after rotating a secret.
+
+### Running on attic
+
+The same image runs on Fly and on attic. Fly uses the default command, `/app/start.sh`. On attic:
+
+- Run `/app/bookworm` directly. It needs no volume, `tailscaled` or `TS_AUTHKEY`.
+- Set `SETEC_TRANSPORT=tailnet` and the settings `cja-tailnet` reads: `TS_WIF_PROVIDER`, `TS_WIF_CLIENT_ID`, `TS_TAG` and `TS_HOSTNAME`. The app joins the tailnet in-process, only to read setec, and still serves plain HTTP on `PORT` (3000 by default).
+- Cap the tailnet crates' logging. Otherwise they write several lines a second, which also go to PostHog:
+
+  ```sh
+  RUST_LOG=info,kameo=warn,ts_runtime=warn,ts_control=warn,ts_derp=warn,ts_netcheck=warn,ts_netmon=warn,ts_netstack_smoltcp=warn
+  ```
+
+- Give the container at least 60 seconds to stop (`stop_grace_period`). Docker's default is 10, and shutdown can take 38.

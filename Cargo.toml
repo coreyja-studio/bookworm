@@ -22,6 +22,9 @@ unsafe_code = "forbid"
 
 [dependencies]
 cja = { git = "https://github.com/coreyja/cja", rev = "4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07" }
+# setec secrets, read at boot on attic (src/secrets.rs). Bump this rev, the
+# dev-dependency's and `cja`'s together, or the build gets two `cja`s.
+cja-secret = { git = "https://github.com/coreyja/cja", rev = "4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07", features = ["tailnet"] }
 eyes-subscriber = "0.10"
 async-trait = "0.1"
 
@@ -50,10 +53,14 @@ lettre = { version = "0.11", default-features = false, features = ["tokio1-rustl
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "gif", "webp"] }
 kamadak-exif = "0.5"
 futures = "0.3"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
 
 [dev-dependencies]
+cja-secret = { git = "https://github.com/coreyja/cja", rev = "4b5b3a28bdb1da6e4dea3248af6ee0f52b22bb07", features = ["testing"] }
+base64 = "0.22"
+wiremock = "0.6"
 tracing-subscriber = { version = "0.3", features = ["json"] }
 tower = { version = "0.5", features = ["util"] }
 http-body-util = "0.1"
-tokio = { version = "1", features = ["full"] }
+tokio = { version = "1", features = ["full", "test-util"] }
 sqlx = { version = "0.9", features = ["postgres", "runtime-tokio", "tls-rustls", "sqlx-toml"] }
