@@ -83,9 +83,3 @@ jobs:
               exit 1
             fi
           done
-
-  deploy:
-    if: always() && needs.ready.result == 'success' && github.ref == 'refs/heads/main' && github.event_name == 'push'
-    needs: [ready]
-    uses: ./.github/workflows/_deploy.yml
-    secrets: inherit

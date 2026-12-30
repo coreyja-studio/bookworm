@@ -1,10 +1,10 @@
 # Eyes coverage
 
 Bookworm publishes `bookworm-operations`, a seven-day dashboard for request
-volume, routes, latency, errors, and weekly reading-email outcomes. Fly sets
-`EYES_TRANSPORT=batching`; the deployment passes its exact Git SHA into the
-Rust build. A boot-stable process identity accompanies the manifest and
-telemetry.
+volume, routes, latency, errors, and weekly reading-email outcomes. Reporting
+to Eyes needs `EYES_ORG_ID` and `EYES_APP_ID`, which attic doesn't set. The
+image build passes its exact Git SHA into the Rust build. A boot-stable process
+identity accompanies the manifest and telemetry.
 
 Coverage is passive. The manifest declares no external HTTP monitors and allows
 zero `bookworm` instances. Heartbeats come from the running process; stopping or
@@ -21,8 +21,7 @@ remaining tasks are then aborted and awaited, which logs a warning but still
 counts as a clean signal-initiated exit. Process-shutdown reporting
 gets up to five seconds afterwards; the combined Eyes/PostHog telemetry flush
 gets up to three seconds. The 30 + 5 + 3 = 38-second path leaves 22 seconds
-under Fly's configured 60-second shutdown window. It does not change
-idle/autostop behavior.
+of the 60-second stop grace period the README asks for.
 An abrupt platform termination can still interrupt work.
 In setec mode (see the README) the `Supervisor` also runs `secret-refresh`,
 which keeps the tailnet node alive. If that task ends before
@@ -67,7 +66,13 @@ Build the TypeScript assets before Rust (`pnpm install --frozen-lockfile`,
 PostgreSQL. Email tests use a stub transport and never connect to SMTP.
 
 
-The container starts Bookworm independently of Tailscale login and HTTPS setup.
+On attic the container runs `/app/bookworm` directly. The app can't start
+without its tailnet login, because it reads its secrets through it.
+
+The rest of this section applies only to `start.sh`, which is kept for going
+back to Fly.
+
+It starts Bookworm independently of Tailscale login and HTTPS setup.
 An expired node key or rejected `TS_AUTHKEY` leaves the private web UI
 unavailable, while the email cron and Eyes initialization can proceed. Tailnet
 setup retries every 30 seconds; each login waits at most 30 seconds. It issues
