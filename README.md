@@ -26,7 +26,7 @@ A cja bump updates the rev of `cja` and both `cja-secret` entries in `Cargo.toml
 
 Settings are environment variables. Secrets come from one of two places, and `SETEC_SERVER` is the only switch.
 
-**Without `SETEC_SERVER`** (Fly, local development, tests and CI), secrets are environment variables too. The SMTP settings are read when the weekly email is sent, so a missing one fails only that send.
+**Without `SETEC_SERVER`** (local development, tests and CI), secrets are environment variables too. The SMTP settings are read when the weekly email is sent, so a missing one fails only that send.
 
 **With `SETEC_SERVER`** (attic), the app reads these two secrets from [setec](https://github.com/tailscale/setec) at boot. Both are required, and the variables they replace are ignored:
 
@@ -42,7 +42,7 @@ Settings are environment variables. Secrets come from one of two places, and `SE
 
 ### Running on attic
 
-The same image runs on Fly and on attic. Fly uses the default command, `/app/start.sh`. On attic:
+Bookworm runs on attic. The image's default command, `/app/start.sh`, and `fly.toml` are kept only for going back to Fly. On attic:
 
 - Run `/app/bookworm` directly. It needs no volume, `tailscaled` or `TS_AUTHKEY`.
 - Set `SETEC_TRANSPORT=tailnet` and the settings `cja-tailnet` reads: `TS_WIF_PROVIDER`, `TS_WIF_CLIENT_ID`, `TS_TAG` and `TS_HOSTNAME`. The app joins the tailnet in-process, only to read setec, and still serves plain HTTP on `PORT` (3000 by default).
